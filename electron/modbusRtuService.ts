@@ -12,6 +12,8 @@ import {
   SequenceState,
   SequenceStep,
   SetpointValues,
+  SingleSequenceProgress,
+  SingleSequenceStep,
   TelemetryPoint
 } from '../src/types/scada';
 
@@ -960,6 +962,7 @@ export class ModbusRtuService {
                 else if (readModeVal === 8) this.currentMode = 'CR';
                 else if (readModeVal === 9) this.currentMode = 'CP';
                 else if (readModeVal === 14) this.currentMode = 'BAT TEST';
+                else if (readModeVal === 15) this.currentMode = 'PS_MODE';
               }
             } catch (readErr) {
               console.warn('[RS485] Mode readback warning:', readErr);
@@ -1149,6 +1152,8 @@ export class ModbusRtuService {
           I_SET_PS: { value: this.setpoints.isetPs || 5.0, formatted: `${(this.setpoints.isetPs || 5.0).toFixed(3)} A` },
           Iset_RANGE_PS: { value: this.setpoints.isetRangePs || 30.0, formatted: `${(this.setpoints.isetRangePs || 30.0).toFixed(3)} A` },
           Vset_RANGE_PS: { value: this.setpoints.vsetRangePs || 60.0, formatted: `${(this.setpoints.vsetRangePs || 60.0).toFixed(2)} V` },
+          V_MON_ACT_PS: { value: 0, formatted: '0.000 V' },
+          I_MON_ACT_PS: { value: 0, formatted: '0.000 A' },
           START_STOP_PS: { value: this.outputState, formatted: this.outputState ? '1 (ON)' : '0 (OFF)' }
         };
         return { success: true, registers: result };
@@ -1274,11 +1279,18 @@ export class ModbusRtuService {
         let imaxPs = this.engSettings.imaxPs || 30.0;
         let vsetPs = this.setpoints.vsetPs || 12.0;
         let isetPs = this.setpoints.isetPs || 5.0;
+        let vmonPs = vmon;
+        let imonPs = imon;
         let startStopPs = startStop;
 
         try {
           const psStartAddr = this.settings.registers.vmaxPs ?? (isBase1 ? 30 : 29);
-          const resPs = await this.modbusClient!.readHoldingRegisters(psStartAddr, 12);
+          let resPs;
+          try {
+            resPs = await this.modbusClient!.readHoldingRegisters(psStartAddr, 16);
+          } catch {
+            resPs = await this.modbusClient!.readHoldingRegisters(psStartAddr, 12);
+          }
           if (resPs && resPs.data && resPs.data.length >= 8) {
             const vPs = this.readFloatFromBuffer(resPs.data, 0);
             const iPs = this.readFloatFromBuffer(resPs.data, 2);
@@ -1295,6 +1307,14 @@ export class ModbusRtuService {
             if (resPs.data.length >= 12) {
               const vsetR = this.readFloatFromBuffer(resPs.data, 10);
               if (!isNaN(vsetR) && vsetR > 0) this.setpoints.vsetRangePs = vsetR;
+            }
+            if (resPs.data.length >= 14) {
+              const vmPs = this.readFloatFromBuffer(resPs.data, 12);
+              if (!isNaN(vmPs)) vmonPs = vmPs;
+            }
+            if (resPs.data.length >= 16) {
+              const imPs = this.readFloatFromBuffer(resPs.data, 14);
+              if (!isNaN(imPs)) imonPs = imPs;
             }
           }
           const psCoilAddr = this.settings.registers.outputCoilPs ?? (isBase1 ? 5 : 4);
@@ -1333,6 +1353,8 @@ export class ModbusRtuService {
           I_SET_PS: { value: isetPs, formatted: `${isetPs.toFixed(3)} A` },
           Iset_RANGE_PS: { value: this.setpoints.isetRangePs || 30.0, formatted: `${(this.setpoints.isetRangePs || 30.0).toFixed(3)} A` },
           Vset_RANGE_PS: { value: this.setpoints.vsetRangePs || 60.0, formatted: `${(this.setpoints.vsetRangePs || 60.0).toFixed(2)} V` },
+          V_MON_ACT_PS: { value: vmonPs, formatted: `${vmonPs.toFixed(3)} V` },
+          I_MON_ACT_PS: { value: imonPs, formatted: `${imonPs.toFixed(3)} A` },
           START_STOP_PS: { value: startStopPs, formatted: startStopPs ? '1 (ON)' : '0 (OFF)' }
         };
 
@@ -1989,12 +2011,17 @@ export class ModbusRtuService {
           b2 = res2.data;
           await new Promise((r) => setTimeout(r, 15));
 
-          // Block 3: Registers 30..41 (V_MAX_PS, I_MAX_PS, V_SET_PS, I_SET_PS, Iset_RANGE_PS, Vset_RANGE_PS)
+          // Block 3: Registers 30..45 (V_MAX_PS, I_MAX_PS, V_SET_PS, I_SET_PS, Iset_RANGE_PS, Vset_RANGE_PS, V_MON_ACT_PS, I_MON_ACT_PS)
           try {
             const regs = this.settings.registers;
             const psStart = regs.vmaxPs ?? (isBase1 ? 30 : 29);
-            const res3 = await this.modbusClient.readHoldingRegisters(psStart, 12);
-            b3 = res3.data;
+            try {
+              const res3 = await this.modbusClient.readHoldingRegisters(psStart, 16);
+              b3 = res3.data;
+            } catch {
+              const res3 = await this.modbusClient.readHoldingRegisters(psStart, 12);
+              b3 = res3.data;
+            }
           } catch (e3) {}
           await new Promise((r) => setTimeout(r, 15));
 
@@ -2006,7 +2033,7 @@ export class ModbusRtuService {
           console.warn('[RS485 Telemetry] Block read failed, fallback to individual reads:', blockErr);
           const allHolding: number[] = [];
           let consecutiveFailures = 0;
-          for (let i = 0; i < 42; i++) {
+          for (let i = 0; i < 46; i++) {
             if (this.connectionSessionId !== currentSession || !this.modbusClient || !this.modbusClient.isOpen) {
               throw new Error('Connection closed during telemetry individual read fallback');
             }
@@ -2026,7 +2053,7 @@ export class ModbusRtuService {
           }
           b1 = allHolding.slice(0, 16);
           b2 = allHolding.slice(16, 31);
-          b3 = allHolding.slice(29, 41);
+          b3 = allHolding.slice(29, 45);
           try {
             const resC = await this.modbusClient.readCoils(baseC, 5);
             c = resC.data;
@@ -2063,13 +2090,15 @@ export class ModbusRtuService {
         const popVoltExceed = Boolean(c && c.length >= 4 ? c[3] : false);
         const hwOutputStatePs = Boolean(c && c.length >= 5 ? c[4] : false);
 
-        // Parse Single Power Supply Mode Holding Registers (4X 30..41)
+        // Parse Single Power Supply Mode Holding Registers (4X 30..45)
         const vMaxPsRaw = b3 && b3.length >= 2 ? this.readFloatFromBuffer(b3, 0) : undefined;
         const iMaxPsRaw = b3 && b3.length >= 4 ? this.readFloatFromBuffer(b3, 2) : undefined;
         const vSetPsRaw = b3 && b3.length >= 6 ? this.readFloatFromBuffer(b3, 4) : undefined;
         const iSetPsRaw = b3 && b3.length >= 8 ? this.readFloatFromBuffer(b3, 6) : undefined;
         const iSetRangePsRaw = b3 && b3.length >= 10 ? this.readFloatFromBuffer(b3, 8) : undefined;
         const vSetRangePsRaw = b3 && b3.length >= 12 ? this.readFloatFromBuffer(b3, 10) : undefined;
+        const vMonActPsRaw = b3 && b3.length >= 14 ? this.readFloatFromBuffer(b3, 12) : undefined;
+        const iMonActPsRaw = b3 && b3.length >= 16 ? this.readFloatFromBuffer(b3, 14) : undefined;
 
         // Sync Output state with physical HMI coil (Coil 5 for PS Mode, Coil 1 for Load modes)
         const activeHwOutput = (this.currentMode === 'PS_MODE') ? hwOutputStatePs : hwOutputState;
@@ -2166,6 +2195,16 @@ export class ModbusRtuService {
         if (!isNaN(min) && min >= 0) { hardwareMin = min; this.setpoints.min = min; }
         if (!isNaN(ah) && ah >= 0) { hardwareAh = ah; this.setpoints.ah = ah; }
 
+        // When in Single Power Supply Mode (PS_MODE), reflect V_MON_ACT_PS (4X 42) and I_MON_ACT_PS (4X 44)
+        if (this.currentMode === 'PS_MODE') {
+          if (vMonActPsRaw !== undefined && !isNaN(vMonActPsRaw)) {
+            vmon = vMonActPsRaw;
+          }
+          if (iMonActPsRaw !== undefined && !isNaN(iMonActPsRaw)) {
+            imon = iMonActPsRaw;
+          }
+        }
+
         // Guarantee physical electrical readings are non-negative and filter tiny ADC baseline drift
         vmon = Math.max(0, isNaN(vmon) ? 0 : vmon);
         imon = Math.max(0, isNaN(imon) ? 0 : imon);
@@ -2218,6 +2257,8 @@ export class ModbusRtuService {
           hardwareIsetPs,
           hardwareVsetRangePs,
           hardwareIsetRangePs,
+          hardwareVmonPs: vMonActPsRaw,
+          hardwareImonPs: iMonActPsRaw,
           hardwareOutputPs: hwOutputStatePs,
           isStale: false,
           deviceResponding: true,
@@ -2663,5 +2704,265 @@ export class ModbusRtuService {
 
     this.emitSequenceProgress();
     return { success: true };
+  }
+
+  // =========================================================================
+  // SINGLE POWER SUPPLY (PS_MODE) AUTOMATED TEST SEQUENCE ENGINE
+  // =========================================================================
+  private singleSeqStatus: 'IDLE' | 'INITIALIZING' | 'RUNNING' | 'STOPPED' | 'ERROR' | 'COMPLETED' = 'IDLE';
+  private singleSeqTargetMode: 'PS_MODE' | 'CV' | 'CC' = 'PS_MODE';
+  private singleSeqSteps: SingleSequenceStep[] = [];
+  private singleSeqTotalCycles: number = 1;
+  private singleSeqCurrentCycle: number = 1;
+  private singleSeqCurrentStepIdx: number = 0;
+  private singleSeqStepDeadlineTimer: NodeJS.Timeout | null = null;
+  private singleSeqUiTimer: NodeJS.Timeout | null = null;
+  private singleSeqStepStartTime: number = 0;
+  private singleSeqStepDeadlineTime: number = 0;
+  private singleSeqSessionId: number = 0;
+  private singleSeqCallback: ((progress: SingleSequenceProgress) => void) | null = null;
+
+  public setSingleSequenceCallback(cb: (progress: SingleSequenceProgress) => void) {
+    this.singleSeqCallback = cb;
+    this.emitSingleSequenceProgress();
+  }
+
+  public getSingleSequenceProgress(): SingleSequenceProgress {
+    const totalSteps = this.singleSeqSteps.length;
+    const activeStep =
+      (this.singleSeqStatus === 'RUNNING' || this.singleSeqStatus === 'INITIALIZING') && totalSteps > 0
+        ? (this.singleSeqSteps[this.singleSeqCurrentStepIdx] || null)
+        : null;
+
+    let remainingSec = 0;
+    if (this.singleSeqStatus === 'RUNNING' && this.singleSeqStepDeadlineTime > 0) {
+      remainingSec = Math.max(0, Math.ceil((this.singleSeqStepDeadlineTime - Date.now()) / 1000));
+    }
+
+    return {
+      status: this.singleSeqStatus,
+      mode: this.singleSeqTargetMode,
+      currentCycle: this.singleSeqCurrentCycle,
+      totalCycles: this.singleSeqTotalCycles,
+      currentStepIndex: this.singleSeqCurrentStepIdx,
+      totalSteps,
+      stepRemainingSeconds: remainingSec,
+      activeStep,
+      stepStartTime: this.singleSeqStepStartTime,
+      stepDeadlineTime: this.singleSeqStepDeadlineTime,
+    };
+  }
+
+  private emitSingleSequenceProgress(errorMsg?: string, writeStartTime?: number, writeCompletionTime?: number) {
+    if (!this.singleSeqCallback) return;
+    const totalSteps = this.singleSeqSteps.length;
+    const activeStep =
+      totalSteps > 0 && this.singleSeqCurrentStepIdx < totalSteps
+        ? (this.singleSeqSteps[this.singleSeqCurrentStepIdx] || null)
+        : null;
+
+    let remainingSec = 0;
+    if (this.singleSeqStatus === 'RUNNING' && this.singleSeqStepDeadlineTime > 0) {
+      remainingSec = Math.max(0, Math.ceil((this.singleSeqStepDeadlineTime - Date.now()) / 1000));
+    }
+
+    this.singleSeqCallback({
+      status: this.singleSeqStatus,
+      mode: this.singleSeqTargetMode,
+      currentCycle: this.singleSeqCurrentCycle,
+      totalCycles: this.singleSeqTotalCycles,
+      currentStepIndex: this.singleSeqCurrentStepIdx,
+      totalSteps,
+      stepRemainingSeconds: remainingSec,
+      activeStep,
+      errorMsg,
+      writeStartTime,
+      writeCompletionTime,
+      stepStartTime: this.singleSeqStepStartTime,
+      stepDeadlineTime: this.singleSeqStepDeadlineTime,
+    });
+  }
+
+  public async startSingleSequence(
+    steps: SingleSequenceStep[],
+    totalCycles: number,
+    targetMode: 'PS_MODE' | 'CV' | 'CC' = 'PS_MODE'
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!this.settings.isSimulator && (this.isCommFault || !this.isHardwareConnected)) {
+      return { success: false, error: 'Cannot start sequence: Hardware is not connected' };
+    }
+    if (this.currentMode !== targetMode) {
+      return { success: false, error: `Cannot start ${targetMode} sequence: Hardware must be in ${targetMode} Mode (Current: ${this.currentMode})` };
+    }
+    if (this.outputState) {
+      return { success: false, error: 'Cannot start sequence: Hardware output is currently ON. Turn output OFF first.' };
+    }
+    if (!steps || steps.length === 0) {
+      return { success: false, error: 'Cannot start sequence: Recipe step list is empty' };
+    }
+
+    const vMax = targetMode === 'PS_MODE'
+      ? (this.setpoints.vsetRangePs || this.engSettings.vmaxPs || 60.0)
+      : (this.engSettings.vmax || 600.0);
+    const iMax = targetMode === 'PS_MODE'
+      ? (this.setpoints.isetRangePs || this.engSettings.imaxPs || 30.0)
+      : (this.setpoints.imax > 0 ? this.setpoints.imax : (this.engSettings.imax || 100.0));
+
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i];
+      if ((targetMode === 'PS_MODE' || targetMode === 'CV') && (isNaN(s.vSet) || s.vSet < 0 || s.vSet > vMax)) {
+        return { success: false, error: `Step ${i + 1} Voltage (${s.vSet}V) exceeds limit (0 - ${vMax}V)` };
+      }
+      if ((targetMode === 'PS_MODE' || targetMode === 'CC') && (isNaN(s.iSet) || s.iSet < 0 || s.iSet > iMax)) {
+        return { success: false, error: `Step ${i + 1} Current (${s.iSet}A) exceeds limit (0 - ${iMax}A)` };
+      }
+      if (!s.durationSeconds || s.durationSeconds <= 0) {
+        return { success: false, error: `Step ${i + 1} duration must be greater than 0 seconds` };
+      }
+    }
+
+    await this.stopSingleSequence();
+
+    this.singleSeqTargetMode = targetMode;
+    this.singleSeqSteps = [...steps];
+    this.singleSeqTotalCycles = Math.max(1, Math.round(totalCycles));
+    this.singleSeqCurrentCycle = 1;
+    this.singleSeqCurrentStepIdx = 0;
+    this.singleSeqStatus = 'INITIALIZING';
+    this.emitSingleSequenceProgress();
+
+    const capturedSessionId = ++this.singleSeqSessionId;
+
+    (async () => {
+      if (this.currentMode !== targetMode) {
+        if (this.singleSeqSessionId === capturedSessionId) {
+          this.singleSeqStatus = 'ERROR';
+          this.emitSingleSequenceProgress(`Hardware switched out of ${targetMode} Mode`);
+        }
+        return;
+      }
+
+      const outputRes = await this.setOutput(true);
+      if (!outputRes.success || this.singleSeqSessionId !== capturedSessionId) {
+        if (this.singleSeqSessionId === capturedSessionId) {
+          this.singleSeqStatus = 'ERROR';
+          this.emitSingleSequenceProgress(outputRes.error || 'Output ON verification failed');
+        }
+        return;
+      }
+
+      this.singleSeqStatus = 'RUNNING';
+      this.emitSingleSequenceProgress();
+      this.executeSingleSequenceStep(capturedSessionId);
+    })();
+
+    return { success: true };
+  }
+
+  public async stopSingleSequence(): Promise<boolean> {
+    if (this.singleSeqStepDeadlineTimer) {
+      clearTimeout(this.singleSeqStepDeadlineTimer);
+      this.singleSeqStepDeadlineTimer = null;
+    }
+    if (this.singleSeqUiTimer) {
+      clearInterval(this.singleSeqUiTimer);
+      this.singleSeqUiTimer = null;
+    }
+
+    this.singleSeqSessionId++;
+    const wasActive = this.singleSeqStatus === 'RUNNING' || this.singleSeqStatus === 'INITIALIZING';
+    this.singleSeqStatus = 'STOPPED';
+    this.singleSeqStepStartTime = 0;
+    this.singleSeqStepDeadlineTime = 0;
+
+    if (wasActive && this.outputState) {
+      await this.setOutput(false);
+    }
+
+    this.emitSingleSequenceProgress();
+    return true;
+  }
+
+  private async executeSingleSequenceStep(capturedSessionId: number) {
+    if (this.singleSeqStatus !== 'RUNNING' || this.singleSeqSessionId !== capturedSessionId) {
+      return;
+    }
+
+    if (!this.settings.isSimulator && (this.isCommFault || !this.isHardwareConnected)) {
+      this.singleSeqStatus = 'ERROR';
+      this.emitSingleSequenceProgress('Communication lost during sequence execution');
+      return;
+    }
+
+    const stepIdx = this.singleSeqCurrentStepIdx;
+    const step = this.singleSeqSteps[stepIdx];
+    if (!step) {
+      await this.stopSingleSequence();
+      return;
+    }
+
+    const writeStartTime = Date.now();
+    const setpointPayload: Partial<SetpointValues> =
+      this.singleSeqTargetMode === 'CV'
+        ? { cv: step.vSet }
+        : this.singleSeqTargetMode === 'CC'
+          ? { iset: step.iSet }
+          : { vsetPs: step.vSet, isetPs: step.iSet };
+    const spRes = await this.writeSetpoints(setpointPayload);
+    const writeCompletionTime = Date.now();
+
+    if (this.singleSeqStatus !== 'RUNNING' || this.singleSeqSessionId !== capturedSessionId) {
+      return;
+    }
+
+    if (!spRes.success) {
+      this.singleSeqStatus = 'ERROR';
+      if (this.singleSeqStepDeadlineTimer) clearTimeout(this.singleSeqStepDeadlineTimer);
+      if (this.singleSeqUiTimer) clearInterval(this.singleSeqUiTimer);
+      const errMsg = spRes.error || `Setpoints write failed on Cycle ${this.singleSeqCurrentCycle}, Step ${stepIdx + 1}`;
+      this.emitSingleSequenceProgress(errMsg, writeStartTime, writeCompletionTime);
+      await this.setOutput(false);
+      return;
+    }
+
+    // Start step deadline timer ONLY after setpoint writes complete successfully
+    this.singleSeqStepStartTime = Date.now();
+    const durationMs = Math.max(1, step.durationSeconds) * 1000;
+    this.singleSeqStepDeadlineTime = this.singleSeqStepStartTime + durationMs;
+
+    this.emitSingleSequenceProgress(undefined, writeStartTime, writeCompletionTime);
+
+    if (this.singleSeqUiTimer) clearInterval(this.singleSeqUiTimer);
+    this.singleSeqUiTimer = setInterval(() => {
+      this.emitSingleSequenceProgress();
+    }, 200);
+
+    if (this.singleSeqStepDeadlineTimer) clearTimeout(this.singleSeqStepDeadlineTimer);
+    this.singleSeqStepDeadlineTimer = setTimeout(async () => {
+      if (this.singleSeqUiTimer) {
+        clearInterval(this.singleSeqUiTimer);
+        this.singleSeqUiTimer = null;
+      }
+
+      if (this.singleSeqStatus !== 'RUNNING' || this.singleSeqSessionId !== capturedSessionId) {
+        return;
+      }
+
+      this.singleSeqCurrentStepIdx++;
+      if (this.singleSeqCurrentStepIdx >= this.singleSeqSteps.length) {
+        this.singleSeqCurrentStepIdx = 0;
+        this.singleSeqCurrentCycle++;
+      }
+
+      if (this.singleSeqCurrentCycle > this.singleSeqTotalCycles) {
+        this.singleSeqStatus = 'COMPLETED';
+        try {
+          await this.setOutput(false);
+        } catch (_) {}
+        this.emitSingleSequenceProgress();
+      } else {
+        this.executeSingleSequenceStep(capturedSessionId);
+      }
+    }, durationMs);
   }
 }

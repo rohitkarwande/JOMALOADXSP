@@ -81,6 +81,8 @@ export interface TelemetryPoint {
   hardwareIsetPs?: number;      // Active I_SET_PS read from HMI (4X 36)
   hardwareVsetRangePs?: number; // Active Vset_RANGE_PS read from HMI (4X 40)
   hardwareIsetRangePs?: number; // Active Iset_RANGE_PS read from HMI (4X 38)
+  hardwareVmonPs?: number;      // Active V_MON_ACT_PS read from HMI (4X 42)
+  hardwareImonPs?: number;      // Active I_MON_ACT_PS read from HMI (4X 44)
   hardwareOutputPs?: boolean;   // Active START_STOP_PS read from HMI (0X 5)
   deviceResponding?: boolean; // True if slave device is acknowledging Modbus queries
   _debugMainTimestamp?: number;
@@ -134,6 +136,8 @@ export interface RegisterOffsets {
   outputCoilPs?: number;      // 0X 5 (Bit) - START_STOP_PS (1=ON, 0=OFF)
   isetRangePs?: number;       // 4X 38 (FLOAT, 2 Regs) - Iset_RANGE_PS
   vsetRangePs?: number;       // 4X 40 (FLOAT, 2 Regs) - Vset_RANGE_PS
+  vmonPs?: number;            // 4X 42 (FLOAT, 2 Regs) - V_MON_ACT_PS
+  imonPs?: number;            // 4X 44 (FLOAT, 2 Regs) - I_MON_ACT_PS
   ccImaxRange?: number;       // 4X 13 (FLOAT, 2 Regs) - I_SET_RANGE_CC (I MAX CC MODE)
   iset: number;               // 4X 15 (FLOAT, 2 Regs) - I_SET_ROW_CC (I TARGET / I LIMIT)
   isetRow?: number;           // 4X 15 (FLOAT, 2 Regs)
@@ -220,6 +224,39 @@ export interface SequenceProgress {
   sequenceStepsConfig?: SequenceStep[];
 }
 
+export interface SingleSequenceStep {
+  id: string;
+  stepNumber: number;
+  durationSeconds: number;
+  vSet: number;
+  iSet: number;
+}
+
+export interface SingleSequenceRecipe {
+  id: string;
+  name: string;
+  description: string;
+  mode?: 'PS_MODE' | 'CV' | 'CC';
+  cycles: number;
+  steps: SingleSequenceStep[];
+}
+
+export interface SingleSequenceProgress {
+  status: 'IDLE' | 'INITIALIZING' | 'RUNNING' | 'STOPPED' | 'ERROR' | 'COMPLETED';
+  mode?: 'PS_MODE' | 'CV' | 'CC';
+  currentCycle: number;
+  totalCycles: number;
+  currentStepIndex: number;
+  totalSteps: number;
+  stepRemainingSeconds: number;
+  activeStep: SingleSequenceStep | null;
+  errorMsg?: string;
+  writeStartTime?: number;
+  writeCompletionTime?: number;
+  stepStartTime?: number;
+  stepDeadlineTime?: number;
+}
+
 export interface TestSession {
   id: string;
   mode: OperationMode;
@@ -292,6 +329,8 @@ export const CLIENT_CSV_REGISTERS_BASE1: RegisterOffsets = {
   isetPs: 36,             // 4X 36 (FLOAT, 2 Regs: 36 & 37) - I_SET_PS
   isetRangePs: 38,        // 4X 38 (FLOAT, 2 Regs: 38 & 39) - Iset_RANGE_PS
   vsetRangePs: 40,        // 4X 40 (FLOAT, 2 Regs: 40 & 41) - Vset_RANGE_PS
+  vmonPs: 42,             // 4X 42 (FLOAT, 2 Regs: 42 & 43) - V_MON_ACT_PS
+  imonPs: 44,             // 4X 44 (FLOAT, 2 Regs: 44 & 45) - I_MON_ACT_PS
   outputCoilPs: 5,        // 0X 5 (Bit) - START_STOP_PS (1=ON, 0=OFF)
   addressBase: 1
 };
@@ -325,6 +364,8 @@ export const CLIENT_CSV_REGISTERS_BASE0: RegisterOffsets = {
   isetPs: 35,             // 4X 36 -> Wire PDU 35
   isetRangePs: 37,        // 4X 38 -> Wire PDU 37
   vsetRangePs: 39,        // 4X 40 -> Wire PDU 39
+  vmonPs: 41,             // 4X 42 -> Wire PDU 41
+  imonPs: 43,             // 4X 44 -> Wire PDU 43
   outputCoilPs: 4,        // 0X 5 -> Wire PDU 4
   addressBase: 0
 };

@@ -108,6 +108,12 @@ app.whenReady().then(() => {
     }
   });
 
+  modbusService.setSingleSequenceCallback((progress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('singleSequence:progress', progress);
+    }
+  });
+
   // No auto-connection on startup: starts in clean DISCONNECTED state until user clicks Connect
 });
 
@@ -249,6 +255,19 @@ ipcMain.handle('sequence:getProgress', async () => {
   return modbusService.getSequenceProgress();
 });
 
+// Single Power Supply (PS_MODE) / CV / CC Automated Test Sequence IPC Handlers
+ipcMain.handle('singleSequence:start', async (_, { steps, totalCycles, targetMode }) => {
+  return modbusService.startSingleSequence(steps, totalCycles, targetMode);
+});
+
+ipcMain.handle('singleSequence:stop', async () => {
+  return modbusService.stopSingleSequence();
+});
+
+ipcMain.handle('singleSequence:getProgress', async () => {
+  return modbusService.getSingleSequenceProgress();
+});
+
 // Database Sessions & Presets IPC Handlers
 ipcMain.handle('db:getSessions', async () => {
   return dbService.getSessions();
@@ -272,6 +291,18 @@ ipcMain.handle('db:savePreset', async (_, preset) => {
 
 ipcMain.handle('db:deletePreset', async (_, id) => {
   return dbService.deletePreset(id);
+});
+
+ipcMain.handle('db:getSingleRecipes', async () => {
+  return dbService.getSingleRecipes();
+});
+
+ipcMain.handle('db:saveSingleRecipe', async (_, recipe) => {
+  return dbService.saveSingleRecipe(recipe);
+});
+
+ipcMain.handle('db:deleteSingleRecipe', async (_, id) => {
+  return dbService.deleteSingleRecipe(id);
 });
 
 ipcMain.handle('pdf:savePdf', async (_, { filename, pdfBase64 }) => {

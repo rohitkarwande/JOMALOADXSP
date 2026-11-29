@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BUILTIN_PROFILES, ConnectionSettings, EngineeringSettings, OperationMode, SequenceProgress, SetpointValues, TelemetryPoint, TestSession } from './types/scada';
+import { BUILTIN_PROFILES, ConnectionSettings, EngineeringSettings, OperationMode, SequenceProgress, SetpointValues, SingleSequenceProgress, SingleSequenceStep, TelemetryPoint, TestSession } from './types/scada';
 import { Header } from './components/Header';
 import { NavigationTabs, ActiveViewType } from './components/NavigationTabs';
 import { MetricsGrid } from './components/MetricsGrid';
@@ -9,6 +9,7 @@ import { HistoryAndPdf } from './components/HistoryAndPdf';
 import { SettingsModal } from './components/SettingsModal';
 import { EngSettings } from './components/EngSettings';
 import { SequenceBuilder } from './components/SequenceBuilder';
+import { SingleSequenceBuilder } from './components/SingleSequenceBuilder';
 import { SafetyModal } from './components/SafetyModal';
 import { Zap, AlertTriangle, Lock } from 'lucide-react';
 import './styles/index.css';
@@ -37,6 +38,19 @@ export const App: React.FC = () => {
   });
 
   const isSequenceRunning = sequenceProgress.state === 'STARTING' || sequenceProgress.state === 'RUNNING' || sequenceProgress.state === 'PAUSED';
+
+  const [singleSequenceProgress, setSingleSequenceProgress] = useState<SingleSequenceProgress>({
+    status: 'IDLE',
+    currentCycle: 1,
+    totalCycles: 1,
+    currentStepIndex: 0,
+    totalSteps: 0,
+    stepRemainingSeconds: 0,
+    activeStep: null,
+  });
+
+  const isSingleSequenceRunning =
+    singleSequenceProgress.status === 'INITIALIZING' || singleSequenceProgress.status === 'RUNNING';
 
   const [engSettings, setEngSettings] = useState<EngineeringSettings>({
     vmax: 60.0,
@@ -524,10 +538,69 @@ export const App: React.FC = () => {
         }
       });
 
+      const unsubSingleSequence = window.electronAPI.singleSequence.onProgress((prog) => {
+        setSingleSequenceProgress(prog);
+        if (prog.status === 'INITIALIZING') {
+          setTelemetryHistory([]);
+          currentSessionLogsRef.current = [];
+        } else if (prog.status === 'RUNNING') {
+          setOutputState(true);
+          setOutputConfirmedState('ON');
+        } else if (prog.status === 'COMPLETED' || prog.status === 'STOPPED' || prog.status === 'ERROR') {
+          setOutputState(false);
+          setOutputConfirmedState('OFF');
+
+          // Save Single PS Sequence session & logs to SQLite Database for History & PDF Reports
+          const logs = [...currentSessionLogsRef.current];
+          if (logs.length > 0) {
+            const vVals = logs.map((l) => l.vmon);
+            const iVals = logs.map((l) => l.imon);
+            const pVals = logs.map((l) => l.pmon);
+
+            const maxV = Math.max(...vVals);
+            const minV = Math.min(...vVals);
+            const maxI = Math.max(...iVals);
+            const avgI = parseFloat((iVals.reduce((a, b) => a + b, 0) / iVals.length).toFixed(2));
+            const avgP = parseFloat((pVals.reduce((a, b) => a + b, 0) / pVals.length).toFixed(2));
+            const durationSec = logs.length > 1
+              ? Math.max(1, logs[logs.length - 1].timeSeconds - logs[0].timeSeconds)
+              : logs.length;
+
+            const seqMode: OperationMode = prog.mode || 'PS_MODE';
+            const seqTitle = seqMode === 'CV' ? 'CV Mode Sequence' : seqMode === 'CC' ? 'CC Mode Sequence' : 'Single PS Sequence';
+            const singleSeqSession: TestSession = {
+              id: `${seqMode === 'PS_MODE' ? 'PS-SEQ' : `${seqMode}-SEQ`}-${Math.floor(1000 + Math.random() * 9000)}`,
+              mode: seqMode,
+              startTime: new Date().toLocaleString(),
+              durationSeconds: durationSec,
+              setpointV: prog.activeStep?.vSet ?? 0,
+              setpointI: prog.activeStep?.iSet ?? 0,
+              maxVoltage: maxV,
+              minVoltage: minV,
+              maxCurrent: maxI,
+              avgCurrent: avgI,
+              avgPower: avgP,
+              status: prog.status === 'COMPLETED' ? 'COMPLETED' : 'ABORTED',
+              logs: logs,
+              isSequenceTest: true,
+              sequenceName: seqTitle,
+              sequenceCycles: prog.totalCycles,
+            };
+
+            setSessions((prev) => [singleSeqSession, ...prev]);
+            if (window.electronAPI) {
+              window.electronAPI.db.saveSession(singleSeqSession);
+            }
+          }
+          currentSessionLogsRef.current = [];
+        }
+      });
+
       return () => {
         unsubTelemetry();
         unsubStatus();
         unsubSequence();
+        unsubSingleSequence();
       };
     }
   }, []);
@@ -568,6 +641,15 @@ export const App: React.FC = () => {
         const targetP = Math.max(0, isSequenceRunning ? (sequenceProgress.currentSetpoints.p ?? setpoints.pset) : setpoints.pset);
         v = Math.min(engSettings.vmax, Math.max(1.0, 24.0 + noiseV));
         i = v > 0 ? Math.min(setpoints.iset, Math.max(0, (targetP / v) + noiseI)) : 0;
+      } else if (mode === 'PS_MODE') {
+        const targetV = isSingleSequenceRunning && singleSequenceProgress.activeStep
+          ? singleSequenceProgress.activeStep.vSet
+          : (setpoints.vsetPs ?? 12.0);
+        const targetI = isSingleSequenceRunning && singleSequenceProgress.activeStep
+          ? singleSequenceProgress.activeStep.iSet
+          : (setpoints.isetPs ?? 3.0);
+        v = Math.min(engSettings.vmaxPs || 60.0, Math.max(0, targetV + noiseV * 0.2));
+        i = Math.min(targetI, Math.max(0, targetI * 0.8 + noiseI * 0.2));
       } else {
         // CV Mode
         const targetV = isSequenceRunning ? (sequenceProgress.currentSetpoints.v ?? setpoints.cv) : setpoints.cv;
@@ -693,20 +775,41 @@ export const App: React.FC = () => {
   };
 
   // Edge Case 17: If Output becomes ON (e.g. from physical HMI) while another tab is active,
-  // return immediately to active operating dashboard to enforce Operator Lock.
+  // return immediately to active operating dashboard to enforce Operator Lock (except when running Sequence on sequence tab).
   useEffect(() => {
-    if (outputState && activeView !== 'dashboard') {
+    const isSeqMode = currentMode === 'PS_MODE' || currentMode === 'CV' || currentMode === 'CC';
+    if (outputState && activeView !== 'dashboard' && !(isSeqMode && activeView === 'sequence')) {
       console.log('[OPERATOR LOCK] Hardware Output is ON. Returning active view to Control Dashboard.');
       setActiveView('dashboard');
     }
-  }, [outputState, activeView]);
+  }, [outputState, activeView, currentMode]);
 
-  // When switched to Single Power Supply Mode (15), automated sequence is disabled
+  // Automated Sequence Builder in 'sequence' view is dedicated to Single PS, CV, and CC Modes
   useEffect(() => {
-    if (currentMode === 'PS_MODE' && activeView === 'sequence') {
+    if (currentMode !== 'PS_MODE' && currentMode !== 'CV' && currentMode !== 'CC' && activeView === 'sequence') {
       setActiveView('dashboard');
     }
   }, [currentMode, activeView]);
+
+  const handleRunSingleSequence = async (steps: SingleSequenceStep[], cycles: number) => {
+    if (window.electronAPI?.singleSequence) {
+      const targetMode: 'PS_MODE' | 'CV' | 'CC' =
+        currentMode === 'CV' ? 'CV' : currentMode === 'CC' ? 'CC' : 'PS_MODE';
+      const res = await window.electronAPI.singleSequence.start(steps, cycles, targetMode);
+      if (!res.success) {
+        setSafetyModal({
+          title: '⚠️ Cannot Start Sequence',
+          message: res.error || `Failed to start ${targetMode} sequence`
+        });
+      }
+    }
+  };
+
+  const handleStopSingleSequence = async () => {
+    if (window.electronAPI?.singleSequence) {
+      await window.electronAPI.singleSequence.stop();
+    }
+  };
 
   // Setpoint Update Handler - Triggered on ENTER key or SET/ENTER button click
   const handleUpdateSetpoint = async (key: keyof SetpointValues, val: any) => {
@@ -1001,11 +1104,11 @@ export const App: React.FC = () => {
         activeView={activeView}
         onSelectView={handleSelectView}
         isOutputOn={outputState}
-        isTestRunning={isSequenceRunning}
+        isTestRunning={isSequenceRunning || isSingleSequenceRunning}
         protocolType={settings.transportType === 'TCP' ? 'TCP/IP' : (settings.protocolType || 'RS485')}
       />
 
-      {(activeView === 'dashboard' || outputState) && (
+      {(activeView === 'dashboard' || (outputState && !((currentMode === 'PS_MODE' || currentMode === 'CV' || currentMode === 'CC') && activeView === 'sequence'))) && (
         <main className="dashboard-layout">
           <div className="sidebar-controls">
             {isSequenceRunning && (
@@ -1103,7 +1206,33 @@ export const App: React.FC = () => {
         </main>
       )}
 
-      <div style={{ display: (activeView === 'sequence' && !outputState) ? 'block' : 'none' }}>
+      <div style={{ display: (activeView === 'sequence' && (currentMode === 'PS_MODE' || currentMode === 'CV' || currentMode === 'CC')) ? 'block' : 'none' }}>
+        <SingleSequenceBuilder
+          connected={connectionStatus === 'CONNECTED'}
+          outputState={outputState}
+          currentMode={currentMode}
+          onRunSequence={handleRunSingleSequence}
+          onStopSequence={handleStopSingleSequence}
+          isRunning={isSingleSequenceRunning}
+          progress={singleSequenceProgress}
+          telemetry={telemetry}
+          telemetryHistory={telemetryHistory}
+          onClearChartData={() => setTelemetryHistory([])}
+          maxVoltage={
+            currentMode === 'PS_MODE'
+              ? (telemetry.hardwareVsetRangePs ?? setpoints.vsetRangePs ?? engSettings.vmaxPs ?? 60.0)
+              : engSettings.vmax
+          }
+          maxCurrent={
+            currentMode === 'PS_MODE'
+              ? (telemetry.hardwareIsetRangePs ?? setpoints.isetRangePs ?? engSettings.imaxPs ?? 30.0)
+              : (setpoints.imax > 0 ? setpoints.imax : engSettings.imax)
+          }
+          setpoints={setpoints}
+        />
+      </div>
+
+      <div style={{ display: (activeView === 'sequence' && currentMode !== 'PS_MODE' && currentMode !== 'CV' && currentMode !== 'CC' && !outputState) ? 'block' : 'none' }}>
         <SequenceBuilder
           engSettings={engSettings}
           telemetry={telemetry}

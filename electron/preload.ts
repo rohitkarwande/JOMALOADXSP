@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { ConnectionSettings, OperationMode, SequenceConfig, SequencePreset, SetpointValues, TestSession } from '../src/types/scada';
+import { ConnectionSettings, OperationMode, SequenceConfig, SequencePreset, SetpointValues, SingleSequenceRecipe, SingleSequenceStep, TestSession } from '../src/types/scada';
 
 contextBridge.exposeInMainWorld('electronAPI', {
   serial: {
@@ -41,13 +41,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('sequence:progress', listener);
     }
   },
+  singleSequence: {
+    start: (steps: SingleSequenceStep[], totalCycles: number, targetMode?: 'PS_MODE' | 'CV' | 'CC') => ipcRenderer.invoke('singleSequence:start', { steps, totalCycles, targetMode }),
+    stop: () => ipcRenderer.invoke('singleSequence:stop'),
+    getProgress: () => ipcRenderer.invoke('singleSequence:getProgress'),
+    onProgress: (callback: (progress: any) => void) => {
+      const listener = (_: any, value: any) => callback(value);
+      ipcRenderer.on('singleSequence:progress', listener);
+      return () => ipcRenderer.removeListener('singleSequence:progress', listener);
+    }
+  },
   db: {
     getSessions: () => ipcRenderer.invoke('db:getSessions'),
     saveSession: (session: TestSession) => ipcRenderer.invoke('db:saveSession', session),
     deleteSession: (id: string) => ipcRenderer.invoke('db:deleteSession', id),
     getPresets: () => ipcRenderer.invoke('db:getPresets'),
     savePreset: (preset: SequencePreset) => ipcRenderer.invoke('db:savePreset', preset),
-    deletePreset: (id: string) => ipcRenderer.invoke('db:deletePreset', id)
+    deletePreset: (id: string) => ipcRenderer.invoke('db:deletePreset', id),
+    getSingleRecipes: () => ipcRenderer.invoke('db:getSingleRecipes'),
+    saveSingleRecipe: (recipe: Omit<SingleSequenceRecipe, 'id'> & { id?: string }) => ipcRenderer.invoke('db:saveSingleRecipe', recipe),
+    deleteSingleRecipe: (id: string) => ipcRenderer.invoke('db:deleteSingleRecipe', id)
   },
   pdf: {
     savePdf: (filename: string, pdfBase64: string) => ipcRenderer.invoke('pdf:savePdf', { filename, pdfBase64 })

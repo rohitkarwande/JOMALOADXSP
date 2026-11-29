@@ -287,7 +287,7 @@ export const HistoryAndPdf: React.FC<HistoryAndPdfProps> = ({
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
     doc.setTextColor(56, 189, 248); // Cyan
-    doc.text('TEST REPORT & TELEMETRY SUMMARY', 78, 16);
+    doc.text('TEST REPORT', 78, 16);
 
     doc.setFontSize(8.5);
     doc.setTextColor(148, 163, 184);
@@ -518,7 +518,7 @@ export const HistoryAndPdf: React.FC<HistoryAndPdfProps> = ({
               <div style={{ borderBottom: '2px solid #0284c7', paddingBottom: '16px', marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   <JomaLogo height={40} />
-                  <p style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '6px', fontWeight: 600 }}>TEST REPORT & TELEMETRY SUMMARY</p>
+                  <p style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '6px', fontWeight: 600 }}>TEST REPORT</p>
                 </div>
                 <div style={{ textAlign: 'right', fontSize: '0.85rem' }}>
                   <p><strong>TEST ID:</strong> {selectedSession.id}</p>

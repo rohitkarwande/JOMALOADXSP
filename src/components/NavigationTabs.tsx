@@ -87,6 +87,27 @@ export const NavigationTabs: React.FC<NavigationTabsProps> = ({
         {isOutputOn && <Lock size={12} style={{ color: '#ef4444', marginLeft: '4px' }} />}
       </button>
 
+      {(currentMode === 'PS_MODE' || currentMode === 'CV' || currentMode === 'CC') && (
+        <button
+          className={`btn-nav-tab ${activeView === 'sequence' ? 'active' : ''}`}
+          onClick={() => {
+            if (isOutputOn && activeView !== 'sequence') return;
+            onSelectView('sequence');
+          }}
+          disabled={isOutputOn && activeView !== 'sequence'}
+          title={
+            isOutputOn && activeView !== 'sequence'
+              ? 'Output is ON — Turn Output OFF to open Sequence Builder.'
+              : `Automated Test Sequence Builder (${currentMode === 'PS_MODE' ? 'Single PS Mode' : `${currentMode} Mode`})`
+          }
+          style={isOutputOn && activeView !== 'sequence' ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+        >
+          <ListChecks size={18} />
+          <span>Sequence Builder</span>
+          {isOutputOn && activeView !== 'sequence' && <Lock size={12} style={{ color: '#ef4444', marginLeft: '4px' }} />}
+        </button>
+      )}
+
       <div style={{ width: '1px', background: 'rgba(51, 65, 85, 0.6)', margin: '0 8px' }} />
 
       {/* When in Single Power Supply Mode (15), hide normal load modes and show ONLY Single PS Mode */}
